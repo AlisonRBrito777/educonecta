@@ -1,0 +1,317 @@
+openapi: 3.0.3
+info:
+  title: EduConecta API
+  version: 1.0.0
+  description: |
+    API de reforço escolar voluntário, alinhada ao **ODS 4 – Educação de Qualidade**.
+    Conecta voluntários (universitários, professores) a estudantes que precisam de apoio escolar gratuito.
+
+    **Banco de dados:** PostgreSQL.
+
+    **Autenticação:** faça login em `/auth/login`, copie o `token` e clique em **Authorize**.
+    Perfis: `aluno`, `voluntario`, `admin`.
+servers:
+  - url: http://localhost:3000
+    description: Desenvolvimento local
+  - url: /api
+    description: Docker / produção (mesmo domínio, via proxy do nginx)
+tags:
+  - name: Autenticação
+  - name: Disciplinas
+  - name: Aulas
+  - name: Inscrições
+  - name: Avaliações
+  - name: Impacto
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string } }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [aluno, voluntario, admin] }
+    AuthResponse:
+      type: object
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        token: { type: string }
+    Subject:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+    SessionInput:
+      type: object
+      required: [subject_id, title, starts_at, mode]
+      properties:
+        subject_id: { type: integer, example: 1 }
+        title: { type: string, example: Frações do zero ao ENEM }
+        description: { type: string, example: Aula de revisão com exercícios práticos }
+        starts_at: { type: string, format: date-time, example: '2027-03-10T14:00:00Z' }
+        duration_min: { type: integer, default: 60, minimum: 15, maximum: 240 }
+        capacity: { type: integer, default: 10, minimum: 1, maximum: 100 }
+        mode: { type: string, enum: [online, presencial] }
+        location: { type: string, description: Link da sala (online) ou endereço (obrigatório se presencial) }
+    Session:
+      allOf:
+        - $ref: '#/components/schemas/SessionInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            tutor_id: { type: integer }
+            tutor_name: { type: string }
+            subject: { type: string }
+            status: { type: string, enum: [aberta, cancelada, concluida] }
+            enrolled: { type: integer }
+            avg_rating: { type: number, nullable: true }
+    Review:
+      type: object
+      properties:
+        id: { type: integer }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: string }
+        student_name: { type: string }
+        created_at: { type: string }
+  responses:
+    Unauthorized: { description: Token ausente ou inválido, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: Sem permissão, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: Não encontrado, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    BadRequest: { description: Dados inválidos, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: Conflito de regra de negócio, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: integer } }
+paths:
+  /health:
+    get:
+      tags: [Impacto]
+      summary: Health check (API + banco de dados)
+      responses:
+        '200': { description: OK }
+        '503': { description: Banco indisponível }
+  /auth/register:
+    post:
+      tags: [Autenticação]
+      summary: Cadastra aluno ou voluntário
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, role]
+              properties:
+                name: { type: string, example: Maria Silva }
+                email: { type: string, format: email, example: maria@email.com }
+                password: { type: string, minLength: 6, example: senha123 }
+                role: { type: string, enum: [aluno, voluntario] }
+      responses:
+        '201': { description: Criado, content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /auth/login:
+    post:
+      tags: [Autenticação]
+      summary: Autentica e retorna token JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, example: admin@educonecta.org }
+                password: { type: string, example: admin123 }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /users/me:
+    get:
+      tags: [Autenticação]
+      summary: Dados do usuário logado
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /subjects:
+    get:
+      tags: [Disciplinas]
+      summary: Lista disciplinas
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Subject' } } } } }
+    post:
+      tags: [Disciplinas]
+      summary: Cria disciplina (admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: Física } } } } }
+      responses:
+        '201': { description: Criada, content: { application/json: { schema: { $ref: '#/components/schemas/Subject' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /subjects/{id}:
+    delete:
+      tags: [Disciplinas]
+      summary: Remove disciplina (admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '204': { description: Removida }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /sessions:
+    get:
+      tags: [Aulas]
+      summary: Lista aulas com filtros e paginação
+      parameters:
+        - { name: subject_id, in: query, schema: { type: integer } }
+        - { name: mode, in: query, schema: { type: string, enum: [online, presencial] } }
+        - { name: status, in: query, schema: { type: string, enum: [aberta, cancelada, concluida] } }
+        - { name: from, in: query, description: Data ISO mínima de início, schema: { type: string } }
+        - { name: q, in: query, description: Busca no título/descrição, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, default: 20 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Session' } }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  total: { type: integer }
+    post:
+      tags: [Aulas]
+      summary: Cria aula (voluntário/admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SessionInput' } } }
+      responses:
+        '201': { description: Criada, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /sessions/mine:
+    get:
+      tags: [Aulas]
+      summary: Aulas criadas pelo voluntário logado
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Session' } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /sessions/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Aulas]
+      summary: Detalha uma aula
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Aulas]
+      summary: Atualiza aula (dono ou admin). Aceita `status` para cancelar/concluir
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SessionInput'
+                - type: object
+                  properties: { status: { type: string, enum: [aberta, cancelada, concluida] } }
+              example: { status: concluida }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Aulas]
+      summary: Remove aula (dono ou admin)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Removida }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /sessions/{id}/enroll:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Inscrições]
+      summary: Aluno se inscreve na aula
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Inscrito }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Inscrições]
+      summary: Aluno cancela a inscrição
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Cancelada }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /sessions/{id}/students:
+    get:
+      tags: [Inscrições]
+      summary: Lista alunos inscritos (dono da aula ou admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: OK }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /enrollments/me:
+    get:
+      tags: [Inscrições]
+      summary: Aulas em que o aluno logado está inscrito
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Session' } } } } }
+  /sessions/{id}/reviews:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Avaliações]
+      summary: Lista avaliações da aula
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Review' } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Avaliações]
+      summary: Aluno inscrito avalia aula concluída
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5, example: 5 }
+                comment: { type: string, example: Explicação excelente! }
+      responses:
+        '201': { description: Avaliação registrada }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /stats:
+    get:
+      tags: [Impacto]
+      summary: Indicadores de impacto social da plataforma
+      responses:
+        '200': { description: OK }
